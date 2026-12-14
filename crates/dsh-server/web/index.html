@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>DeepSeek Harness</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+</head>
+<body>
+  <div id="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo">DSH</div>
+        <div>
+          <div class="brand-title">DeepSeek Harness</div>
+          <div class="brand-sub">Rust runtime</div>
+        </div>
+      </div>
+      <button id="new-session" class="primary-btn">+ New session</button>
+      <div class="section-label">Sessions</div>
+      <div id="session-list" class="session-list"></div>
+      <div class="sidebar-footer">
+        <button id="open-settings" class="ghost-btn">Settings</button>
+        <span id="runtime-status" class="status-dot">idle</span>
+      </div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div>
+          <div id="session-title" class="session-title">No session selected</div>
+          <div id="session-meta" class="session-meta">Choose a workspace session or create a new one.</div>
+        </div>
+        <div class="topbar-actions">
+          <span id="model-badge" class="badge">deepseek-flash</span>
+          <button id="cancel-btn" class="ghost-btn" disabled>Stop</button>
+        </div>
+      </header>
+      <section id="messages" class="messages">
+        <div class="empty-state">
+          <h1>DeepSeek Harness</h1>
+          <p>All-in-Rust agent harness: sessions, tools, subagents, goals, plans, MCP, SDK, and web UI.</p>
+        </div>
+      </section>
+      <footer class="composer">
+        <div id="pending-box" class="pending-box hidden"></div>
+        <div class="composer-row">
+          <textarea id="prompt" rows="2" placeholder="Send a task... (use /goal, /plan, /compact, /permission commands)"></textarea>
+          <button id="send-btn" class="primary-btn">Send</button>
+        </div>
+        <div class="composer-hint">Enter to send · Shift+Enter for newline</div>
+      </footer>
+    </main>
+  </div>
+
+  <div id="settings-modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Settings</h2>
+        <button id="close-settings" class="ghost-btn">Close</button>
+      </div>
+      <div class="form-grid">
+        <label>Provider
+          <input id="set-provider" type="text" placeholder="deepseek-official" />
+        </label>
+        <label>Model
+          <input id="set-model" type="text" placeholder="deepseek-flash" />
+        </label>
+        <label>Base URL
+          <input id="set-base-url" type="text" placeholder="https://api.deepseek.com/anthropic" />
+        </label>
+        <label>API key env name
+          <input id="set-api-key-env" type="text" placeholder="DEEPSEEK_API_KEY" />
+        </label>
+        <label>API key (stored in $DSH_HOME/settings.json)
+          <input id="set-api-key" type="password" placeholder="sk-..." />
+        </label>
+        <label>Reasoning effort
+          <select id="set-effort">
+            <option value="high">high</option>
+            <option value="max">max</option>
+            <option value="low">low</option>
+            <option value="off">off</option>
+          </select>
+        </label>
+        <label>Permission mode
+          <select id="set-permission">
+            <option value="workspace-write">workspace-write</option>
+            <option value="read-only">read-only</option>
+            <option value="danger-full-access">danger-full-access</option>
+          </select>
+        </label>
+      </div>
+      <div class="modal-actions">
+        <span id="settings-status" class="settings-status"></span>
+        <button id="save-settings" class="primary-btn">Save</button>
+      </div>
+    </div>
+  </div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

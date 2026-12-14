@@ -1,5 +1,7 @@
 # AGENTS.md
 
+> **Rust rewrite (authoritative runtime):** The harness is implemented in Rust in the root Cargo workspace (`Cargo.toml`, `crates/`). Build with `cargo build --workspace`, test with `cargo test --workspace`, run `target/debug/dsh ...`; see [RUST_PORT.md](RUST_PORT.md). The original TypeScript/Python packages below remain as upstream reference and snapshot fixtures; the Rust runtime does not invoke Node, pnpm, or Python.
+
 DeepSeek Harness is an all-plugin Cordis agent harness. Read [docs/architecture.md](docs/architecture.md) before changing `packages/`; follow [docs/AGENTS.md](docs/AGENTS.md) for documentation.
 
 ## Coding standards

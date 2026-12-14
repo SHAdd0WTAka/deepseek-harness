@@ -1,0 +1,62 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/dsh-core",
+  "crates/dsh-config",
+  "crates/dsh-session",
+  "crates/dsh-llm",
+  "crates/dsh-tools",
+  "crates/dsh-mcp",
+  "crates/dsh-agent",
+  "crates/dsh-server",
+  "crates/dsh-sdk",
+  "crates/dsh-acp",
+  "crates/dsh-cli",
+]
+default-members = ["crates/dsh-cli"]
+
+[workspace.package]
+version = "0.3.0-rc.2-rust"
+edition = "2024"
+license = "MIT"
+authors = ["DeepSeek Harness Rust Port"]
+repository = "https://github.com/SHAdd0WTAka/deepseek-harness"
+
+[workspace.dependencies]
+anyhow = "1.0.104"
+async-trait = "0.1.89"
+axum = { version = "0.8.9", features = ["ws", "macros"] }
+base64 = "0.22.1"
+bytes = "1.10.1"
+chrono = { version = "0.4.42", features = ["serde"] }
+futures = "0.3.32"
+glob = "0.3.4"
+once_cell = "1.21.3"
+portable-pty = "0.9.0"
+regex = "1.12.2"
+reqwest = { version = "0.12.24", default-features = false, features = ["json", "stream", "rustls-tls"] }
+ruzstd = "0.9.1"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.145"
+sha2 = "0.10.9"
+tempfile = "3.23.0"
+thiserror = "2.0.17"
+tokio = { version = "1.52.3", features = ["full"] }
+tokio-stream = "0.1.17"
+tokio-util = { version = "0.7.17", features = ["rt"] }
+tower-http = { version = "0.6.6", features = ["cors"] }
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+uuid = { version = "1.23.2", features = ["v4", "serde"] }
+walkdir = "2.5.0"
+
+dsh-core = { path = "crates/dsh-core" }
+dsh-config = { path = "crates/dsh-config" }
+dsh-session = { path = "crates/dsh-session" }
+dsh-llm = { path = "crates/dsh-llm" }
+dsh-tools = { path = "crates/dsh-tools" }
+dsh-mcp = { path = "crates/dsh-mcp" }
+dsh-agent = { path = "crates/dsh-agent" }
+dsh-server = { path = "crates/dsh-server" }
+dsh-sdk = { path = "crates/dsh-sdk" }
+dsh-acp = { path = "crates/dsh-acp" }

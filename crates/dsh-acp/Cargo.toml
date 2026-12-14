@@ -1,0 +1,14 @@
+[package]
+name = "dsh-acp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dsh-agent.workspace = true
+dsh-config.workspace = true
+dsh-core.workspace = true
+dsh-session.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

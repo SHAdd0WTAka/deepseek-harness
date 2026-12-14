@@ -144,9 +144,32 @@ impl LlmRouter {
         let mut map = self.providers.write().unwrap();
         map.clear();
         let ds = deepseek::DeepSeekProvider::from_model_config(&cfg.model, &cfg.cwd, cfg.include_managed_credentials);
-        for route in ["deepseek-official", "deepseek-account", "deepseek"] {
+        for route in ["deepseek-official", "deepseek"] {
             map.insert(route.to_string(), Arc::new(ds.clone()) as Arc<dyn LlmProvider>);
         }
+        // Account route authenticates with the OAuth account grant, never the API key.
+        let mut account_model = cfg.model.clone();
+        account_model.provider = "deepseek-account".into();
+        if let Some(settings_account) = load_settings().account {
+            if let Some(base) = settings_account.api_base_url {
+                if !base.trim().is_empty() {
+                    account_model.base_url = Some(base);
+                }
+            }
+        }
+        if let Some(tokens) = dsh_account::load_tokens() {
+            account_model.api_key = Some(tokens.access_token);
+        } else {
+            account_model.api_key = None;
+        }
+        map.insert(
+            "deepseek-account".to_string(),
+            Arc::new(deepseek::DeepSeekProvider::from_model_config(
+                &account_model,
+                &cfg.cwd,
+                false,
+            )) as Arc<dyn LlmProvider>,
+        );
         let default_route = cfg.model.provider.clone();
         if !map.contains_key(&default_route) {
             let provider: Arc<dyn LlmProvider> = if is_openai_protocol(&cfg.model) {

@@ -153,6 +153,10 @@ impl ToolInvoker for ToolRegistry {
     ) -> Result<ToolOutput> {
         Ok(self.execute(name, args, ctx, call_id).await)
     }
+
+    fn names(&self) -> Vec<String> {
+        ToolRegistry::names(self)
+    }
 }
 
 fn normalize_args(args: Value, schema: &ToolSchema) -> Result<Value> {

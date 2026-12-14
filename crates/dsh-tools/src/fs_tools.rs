@@ -138,9 +138,17 @@ impl Tool for ReadTool {
                 n as usize
             }
         };
+        let remote = crate::host_tools::remote_host(ctx)?;
         let path = resolve_path(&ctx.cwd_path(), raw_path);
-        let content = read_text_file(&path)?;
-        let display = display_path(&path);
+        let (content, display) = if let Some(host) = &remote {
+            let rp = crate::host_tools::resolve_remote_path(ctx, host, raw_path);
+            let content = host.read_file(&rp).await?;
+            (content, rp)
+        } else {
+            let content = read_text_file(&path)?;
+            let display = display_path(&path);
+            (content, display)
+        };
         let all_lines: Vec<&str> = content
             .split('\n')
             .map(|l| l.strip_suffix('\r').unwrap_or(l))
@@ -275,6 +283,23 @@ impl Tool for WriteTool {
             .and_then(Value::as_str)
             .ok_or_else(|| HarnessError::invalid_args("invalid arguments: content must be a string"))?;
         let path = resolve_path(&ctx.cwd_path(), raw_path);
+        let remote = crate::host_tools::remote_host(ctx)?;
+        if let Some(host) = &remote {
+            let rp = crate::host_tools::resolve_remote_path(ctx, host, raw_path);
+            let existed = host
+                .exec(&format!("test -f {} && echo yes", dsh_ssh::shell_quote(&rp)), 15_000)
+                .await
+                .map(|o| o.stdout.contains("yes"))
+                .unwrap_or(false);
+            host.write_file(&rp, content).await?;
+            let verb = if existed { "Updated" } else { "Created" };
+            let text = format!("<path>{rp}</path>\n<type>file</type>\n<content>\n{verb} file\n</content>");
+            return Ok(ToolOutput::ok(text).with_meta(json!({
+                "path": rp,
+                "operation": if existed { "update" } else { "create" },
+                "host": host.name,
+            })));
+        }
         policy(ctx).check_write(&path)?;
         let existed = path.exists();
         let old_text = if existed {
@@ -354,7 +379,14 @@ impl Tool for EditTool {
         }
         let replace_all = args.get("replace_all").and_then(Value::as_bool).unwrap_or(false);
         let path = resolve_path(&ctx.cwd_path(), raw_path);
-        let content = read_text_file(&path)?;
+        let remote = crate::host_tools::remote_host(ctx)?;
+        let (content, remote_display) = if let Some(host) = &remote {
+            let rp = crate::host_tools::resolve_remote_path(ctx, host, raw_path);
+            let content = host.read_file(&rp).await?;
+            (content, Some(rp))
+        } else {
+            (read_text_file(&path)?, None)
+        };
         let count = content.matches(old_string).count();
         if count == 0 {
             return Err(HarnessError::new(
@@ -385,9 +417,14 @@ impl Tool for EditTool {
                 None => unreachable!(),
             }
         };
-        policy(ctx).check_write(&path)?;
-        atomic_write(&path, &updated)?;
-        let display = display_path(&path);
+        let display = if let (Some(host), Some(rp)) = (&remote, &remote_display) {
+            host.write_file(rp, &updated).await?;
+            rp.clone()
+        } else {
+            policy(ctx).check_write(&path)?;
+            atomic_write(&path, &updated)?;
+            display_path(&path)
+        };
         let text = if replace_all {
             format!("The file {display} has been updated. All occurrences were successfully replaced.")
         } else {

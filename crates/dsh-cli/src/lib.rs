@@ -57,6 +57,9 @@ pub enum InvocationMode {
         profile: String,
         args: Vec<String>,
     },
+    Account {
+        args: Vec<String>,
+    },
     Exit {
         code: i32,
     },
@@ -78,6 +81,13 @@ pub fn parse_launcher(argv: &[String]) -> LauncherInvocation {
             eprintln!("{LAUNCHER_HELP}");
         }
         return err_exit("--profile <name> is required");
+    }
+    if argv[0] == "account" {
+        return LauncherInvocation {
+            mode: InvocationMode::Account {
+                args: argv[1..].to_vec(),
+            },
+        };
     }
     if argv[0] == "plugin" {
         let mut profile: Option<String> = None;
@@ -294,6 +304,49 @@ pub async fn run(argv: Vec<String>) -> i32 {
     let inv = parse_launcher(&argv);
     match inv.mode {
         InvocationMode::Exit { code } => code,
+        InvocationMode::Account { args } => {
+            let action = args.first().map(String::as_str).unwrap_or("status");
+            match action {
+                "-h" | "--help" | "help" => {
+                    println!("Usage: dsh account <status|login|logout>\n\nManage the DeepSeek account OAuth device-flow sign-in stored in $DSH_HOME/account.json.");
+                    0
+                }
+                "status" => {
+                    match serde_json::to_string_pretty(&dsh_account::status()) {
+                        Ok(t) => println!("{t}"),
+                        Err(e) => { eprintln!("dsh: {e}"); return 1; }
+                    }
+                    0
+                }
+                "logout" => match dsh_account::clear_tokens() {
+                    Ok(()) => {
+                        println!("{{\"signedIn\": false}}");
+                        0
+                    }
+                    Err(e) => {
+                        eprintln!("dsh: {}: {}", e.code, e.message);
+                        1
+                    }
+                },
+                "login" => {
+                    let settings = dsh_config::load_settings();
+                    match dsh_account::login(settings.account, None).await {
+                        Ok(tokens) => {
+                            println!("Signed in{}", tokens.email.as_ref().map(|e| format!(" as {e}")).unwrap_or_default());
+                            0
+                        }
+                        Err(e) => {
+                            eprintln!("dsh: {}: {}", e.code, e.message);
+                            1
+                        }
+                    }
+                }
+                other => {
+                    eprintln!("error: unknown account command \"{other}\"; use status, login, or logout");
+                    1
+                }
+            }
+        }
         InvocationMode::Plugin { profile, args } => match plugin_command(&profile, &args) {
             Ok(out) => {
                 print!("{out}");

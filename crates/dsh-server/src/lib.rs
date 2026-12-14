@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::extract::{Path as AxPath, Query, State};
-use axum::http::{StatusCode, header};
+use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -24,39 +24,38 @@ use futures::stream::Stream;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, oneshot};
 
-const INDEX_HTML: &str = include_str!("../web/index.html");
-const APP_JS: &str = include_str!("../web/app.js");
-const STYLE_CSS: &str = include_str!("../web/style.css");
+mod ui;
 
-struct PendingQuestion {
-    id: String,
-    session_id: String,
-    questions: Value,
-    tx: oneshot::Sender<Result<Value>>,
+
+pub(crate) struct PendingQuestion {
+    pub(crate) id: String,
+    pub(crate) session_id: String,
+    pub(crate) questions: Value,
+    pub(crate) tx: oneshot::Sender<Result<Value>>,
 }
 
-struct PendingApproval {
-    id: String,
-    session_id: String,
-    tool_name: String,
-    call_id: Option<String>,
-    reason: Option<String>,
-    tx: oneshot::Sender<Result<Value>>,
+pub(crate) struct PendingApproval {
+    pub(crate) id: String,
+    pub(crate) session_id: String,
+    pub(crate) tool_name: String,
+    pub(crate) call_id: Option<String>,
+    pub(crate) reason: Option<String>,
+    pub(crate) tx: oneshot::Sender<Result<Value>>,
 }
 
-struct WebState {
-    runtime: Arc<HarnessRuntime>,
-    config: StdRwLock<RuntimeConfig>,
-    pending_questions: Mutex<HashMap<String, PendingQuestion>>,
-    pending_approvals: Mutex<HashMap<String, PendingApproval>>,
+pub(crate) struct WebState {
+    pub(crate) runtime: Arc<HarnessRuntime>,
+    pub(crate) config: StdRwLock<RuntimeConfig>,
+    pub(crate) pending_questions: Mutex<HashMap<String, PendingQuestion>>,
+    pub(crate) pending_approvals: Mutex<HashMap<String, PendingApproval>>,
 }
 
 impl WebState {
-    fn config_snapshot(&self) -> RuntimeConfig {
+    pub(crate) fn config_snapshot(&self) -> RuntimeConfig {
         self.config.read().unwrap().clone()
     }
 
-    async fn ensure_agent_for(&self, session_id: Option<String>, cwd: Option<PathBuf>) -> Result<Arc<Agent>> {
+    pub(crate) async fn ensure_agent_for(&self, session_id: Option<String>, cwd: Option<PathBuf>) -> Result<Arc<Agent>> {
         let cfg = self.config_snapshot();
         let cwd = cwd.unwrap_or_else(|| cfg.cwd.clone());
         self.runtime
@@ -72,10 +71,10 @@ impl WebState {
     }
 }
 
-struct ApiError {
-    status: StatusCode,
-    code: String,
-    message: String,
+pub(crate) struct ApiError {
+    pub(crate) status: StatusCode,
+    pub(crate) code: String,
+    pub(crate) message: String,
 }
 
 impl ApiError {
@@ -86,13 +85,13 @@ impl ApiError {
             message: message.into(),
         }
     }
-    fn bad_request(message: impl Into<String>) -> Self {
+    pub(crate) fn bad_request(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "INVALID_REQUEST", message)
     }
-    fn not_found(message: impl Into<String>) -> Self {
+    pub(crate) fn not_found(message: impl Into<String>) -> Self {
         Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", message)
     }
-    fn internal(message: impl Into<String>) -> Self {
+    pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL", message)
     }
 }
@@ -120,7 +119,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-type ApiResult<T> = std::result::Result<T, ApiError>;
+pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;
 
 struct QuestionBridge(Arc<WebState>);
 struct ApprovalBridge(Arc<WebState>);
@@ -263,16 +262,8 @@ fn effective_view(cfg: &RuntimeConfig, settings: &Settings) -> Value {
 // ---------------------------------------------------------------------------
 // HTML/assets
 
-async fn serve_index() -> Html<&'static str> {
-    Html(INDEX_HTML)
-}
-
-async fn serve_js() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "application/javascript; charset=utf-8")], APP_JS)
-}
-
-async fn serve_css() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE_CSS)
+async fn serve_index(State(state): State<Arc<WebState>>, Query(q): Query<HashMap<String, String>>) -> Html<String> {
+    Html(crate::ui::render_page(&state, q.get("session").map(String::as_str), None).await)
 }
 
 // ---------------------------------------------------------------------------
@@ -302,10 +293,7 @@ async fn get_settings(State(state): State<Arc<WebState>>) -> Json<Value> {
     }))
 }
 
-async fn post_settings(
-    State(state): State<Arc<WebState>>,
-    Json(body): Json<Value>,
-) -> ApiResult<Json<Value>> {
+pub(crate) async fn apply_settings_value(state: &Arc<WebState>, body: &Value) -> ApiResult<Value> {
     let obj = body.as_object().ok_or_else(|| ApiError::bad_request("settings body must be an object"))?;
     let mut settings = load_settings();
     if let Some(m) = obj.get("model").and_then(Value::as_object) {
@@ -370,10 +358,17 @@ async fn post_settings(
     apply_settings_overrides(&mut cfg, &settings);
     state.runtime.router.reload(&cfg);
     *state.config.write().unwrap() = cfg.clone();
-    Ok(Json(json!({
+    Ok(json!({
         "settings": settings,
         "effective": effective_view(&cfg, &settings),
-    })))
+    }))
+}
+
+async fn post_settings(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<Value>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(apply_settings_value(&state, &body).await?))
 }
 
 async fn list_providers(State(state): State<Arc<WebState>>) -> Json<Value> {
@@ -906,6 +901,83 @@ Environment:
   DSH_WEB_PORT      default port override
 "#;
 
+
+async fn create_web_state(mut effective_cfg: RuntimeConfig) -> Result<Arc<WebState>> {
+    let settings = load_settings();
+    apply_settings_overrides(&mut effective_cfg, &settings);
+    let runtime = HarnessRuntime::new(effective_cfg.clone()).await?;
+    let state = Arc::new(WebState {
+        runtime: runtime.clone(),
+        config: StdRwLock::new(effective_cfg),
+        pending_questions: Mutex::new(HashMap::new()),
+        pending_approvals: Mutex::new(HashMap::new()),
+    });
+    runtime
+        .tools
+        .questions
+        .set_handler(Arc::new(QuestionBridge(state.clone())));
+    runtime
+        .tools
+        .approvals
+        .set_handler(Arc::new(ApprovalBridge(state.clone())));
+    Ok(state)
+}
+
+fn web_router(state: Arc<WebState>) -> Router {
+    Router::new()
+        .route("/", get(serve_index))
+        .route("/ui/new-session", post(crate::ui::ui_new_session))
+        .route("/ui/prompt", post(crate::ui::ui_prompt))
+        .route("/ui/settings", post(crate::ui::ui_settings))
+        .route("/ui/cancel", post(crate::ui::ui_cancel))
+        .route("/ui/question", post(crate::ui::ui_question))
+        .route("/ui/approval", post(crate::ui::ui_approval))
+        .route("/api/health", get(health))
+        .route("/api/settings", get(get_settings).post(post_settings))
+        .route("/api/providers", get(list_providers))
+        .route("/api/models", get(list_models))
+        .route("/api/tools", get(list_tools))
+        .route("/api/sessions", get(list_sessions).post(create_session))
+        .route(
+            "/api/sessions/{id}",
+            get(get_session).delete(delete_session),
+        )
+        .route("/api/sessions/{id}/prompt", post(prompt_session))
+        .route("/api/sessions/{id}/cancel", post(cancel_session))
+        .route("/api/sessions/{id}/fork", post(fork_session))
+        .route("/api/sessions/{id}/events", get(session_events))
+        .route("/api/workspaces", get(list_workspaces))
+        .route("/api/workspaces/files", get(list_workspace_files))
+        .route("/api/workspaces/file", get(read_workspace_file))
+        .route("/api/questions", get(list_questions))
+        .route("/api/questions/{id}/answer", post(answer_question))
+        .route("/api/approvals", get(list_approvals))
+        .route("/api/approvals/{id}/decide", post(decide_approval))
+        .with_state(state)
+}
+
+/// Start the Web server in a background task and return the bound port and
+/// task handle. Used by the Rust desktop launcher and embedding hosts.
+pub async fn spawn_web(
+    config: RuntimeConfig,
+    host: &str,
+    port: u16,
+) -> Result<(u16, tokio::task::JoinHandle<Result<()>>)> {
+    let state = create_web_state(config).await?;
+    let app = web_router(state.clone());
+    let bind_addr = format!("{host}:{port}");
+    let listener = tokio::net::TcpListener::bind(&bind_addr)
+        .await
+        .map_err(|e| HarnessError::new("WEB_BIND_FAILED", format!("cannot bind {bind_addr}: {e}")))?;
+    let actual_port = listener.local_addr().map(|a| a.port()).unwrap_or(port);
+    let handle = tokio::spawn(async move {
+        let res = axum::serve(listener, app).await;
+        state.runtime.tools.shutdown();
+        res.map_err(|e| HarnessError::new("WEB_SERVE_FAILED", e.to_string()))
+    });
+    Ok((actual_port, handle))
+}
+
 pub async fn run_web(args: Vec<String>, config: RuntimeConfig) -> Result<i32> {
     let mut port: u16 = std::env::var("DSH_WEB_PORT")
         .ok()
@@ -961,48 +1033,9 @@ pub async fn run_web(args: Vec<String>, config: RuntimeConfig) -> Result<i32> {
     let settings = load_settings();
     let mut effective_cfg = config.clone();
     apply_settings_overrides(&mut effective_cfg, &settings);
-    let runtime = HarnessRuntime::new(effective_cfg.clone()).await?;
-    let state = Arc::new(WebState {
-        runtime: runtime.clone(),
-        config: StdRwLock::new(effective_cfg),
-        pending_questions: Mutex::new(HashMap::new()),
-        pending_approvals: Mutex::new(HashMap::new()),
-    });
-    runtime
-        .tools
-        .questions
-        .set_handler(Arc::new(QuestionBridge(state.clone())));
-    runtime
-        .tools
-        .approvals
-        .set_handler(Arc::new(ApprovalBridge(state.clone())));
-
-    let app = Router::new()
-        .route("/", get(serve_index))
-        .route("/assets/style.css", get(serve_css))
-        .route("/assets/app.js", get(serve_js))
-        .route("/api/health", get(health))
-        .route("/api/settings", get(get_settings).post(post_settings))
-        .route("/api/providers", get(list_providers))
-        .route("/api/models", get(list_models))
-        .route("/api/tools", get(list_tools))
-        .route("/api/sessions", get(list_sessions).post(create_session))
-        .route(
-            "/api/sessions/{id}",
-            get(get_session).delete(delete_session),
-        )
-        .route("/api/sessions/{id}/prompt", post(prompt_session))
-        .route("/api/sessions/{id}/cancel", post(cancel_session))
-        .route("/api/sessions/{id}/fork", post(fork_session))
-        .route("/api/sessions/{id}/events", get(session_events))
-        .route("/api/workspaces", get(list_workspaces))
-        .route("/api/workspaces/files", get(list_workspace_files))
-        .route("/api/workspaces/file", get(read_workspace_file))
-        .route("/api/questions", get(list_questions))
-        .route("/api/questions/{id}/answer", post(answer_question))
-        .route("/api/approvals", get(list_approvals))
-        .route("/api/approvals/{id}/decide", post(decide_approval))
-        .with_state(state.clone());
+    let state = create_web_state(effective_cfg).await?;
+    let app = web_router(state.clone());
+    let runtime = state.runtime.clone();
 
     let bind_addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&bind_addr)

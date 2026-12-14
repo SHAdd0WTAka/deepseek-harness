@@ -2,10 +2,15 @@
 //! pipeline, shell + jobs, filesystem, search, web, MCP resource bridges,
 //! subagents, goals, plans, skills, terminals, and session query tools.
 
+pub mod browser_tools;
+pub mod computer_tools;
 pub mod document_tools;
 pub mod fs_tools;
+pub mod host_tools;
+pub mod im_tools;
 pub mod jobs;
 pub mod lsp_tools;
+pub mod market_tools;
 pub mod misc_tools;
 pub mod questions;
 pub mod registry;
@@ -44,6 +49,11 @@ pub struct ToolRuntime {
     pub mcp: McpManager,
     pub terminals: TerminalManager,
     pub schedules: ScheduleStore,
+    pub computer: dsh_computer_use::ComputerUse,
+    pub browser: Arc<tokio::sync::Mutex<Option<Arc<dsh_browser::BrowserSession>>>>,
+    pub ssh_hosts: std::collections::BTreeMap<String, dsh_ssh::SshHost>,
+    pub im: dsh_connectors::ImService,
+    pub market: Option<dsh_market::MarketClient>,
     pub profile: String,
 }
 
@@ -60,6 +70,25 @@ impl ToolRuntime {
             mcp: McpManager::new(),
             terminals: TerminalManager::new(),
             schedules: ScheduleStore::new(dsh_config::dsh_home().join("schedules.json")),
+            computer: dsh_computer_use::ComputerUse,
+            browser: Arc::new(tokio::sync::Mutex::new(None)),
+            ssh_hosts: dsh_config::load_settings()
+                .ssh_hosts
+                .iter()
+                .map(|(name, cfg)| (name.clone(), dsh_ssh::SshHost::new(name, cfg)))
+                .collect(),
+            im: dsh_connectors::ImService::new(
+                dsh_config::load_settings().im_connectors,
+                dsh_config::dsh_home().join("im"),
+            ),
+            market: {
+                let settings = dsh_config::load_settings();
+                let url = settings
+                    .plugin_market_url
+                    .or_else(|| std::env::var("DSH_PLUGIN_MARKET_URL").ok())
+                    .filter(|u| !u.trim().is_empty());
+                url.and_then(|u| dsh_market::MarketClient::new(&u).ok())
+            },
             profile: cfg.profile.clone(),
         }
     }
@@ -113,6 +142,7 @@ pub fn register_builtin_tools(registry: &ToolRegistry, runtime: &ToolRuntime) {
     registry.register(Arc::new(misc_tools::PluginManagerTool));
     registry.register(Arc::new(misc_tools::CordisInspectTool));
     registry.register(Arc::new(misc_tools::LoadWorkspaceDependenciesTool));
+    registry.register(Arc::new(market_tools::PluginMarketTool));
     registry.register(Arc::new(document_tools::DocumentConvertTool));
     registry.register(Arc::new(document_tools::DocumentRecalculateTool));
     registry.register(Arc::new(document_tools::DocumentRenderTool));
@@ -123,6 +153,33 @@ pub fn register_builtin_tools(registry: &ToolRegistry, runtime: &ToolRuntime) {
     registry.register(Arc::new(schedule_tools::ScheduleViewTool));
     registry.register(Arc::new(schedule_tools::ScheduleEditTool));
     registry.register(Arc::new(lsp_tools::LspTool));
+    registry.register(Arc::new(computer_tools::CuaScreenshotTool));
+    registry.register(Arc::new(computer_tools::CuaClickTool));
+    registry.register(Arc::new(computer_tools::CuaMoveTool));
+    registry.register(Arc::new(computer_tools::CuaTypeTool));
+    registry.register(Arc::new(computer_tools::CuaKeyTool));
+    registry.register(Arc::new(computer_tools::CuaScrollTool));
+    registry.register(Arc::new(computer_tools::CuaWindowsTool));
+    registry.register(Arc::new(host_tools::ListHostTool));
+    registry.register(Arc::new(host_tools::ChangeHostTool));
+    registry.register(Arc::new(im_tools::ImSendTool));
+    registry.register(Arc::new(im_tools::ImReplyTool));
+    registry.register(Arc::new(im_tools::ImHistoryTool));
+    registry.register(Arc::new(im_tools::ImReadTool));
+    registry.register(Arc::new(im_tools::ImMembersTool));
+    registry.register(Arc::new(im_tools::ImSendFileTool));
+    registry.register(Arc::new(im_tools::ImReadFileTool));
+    registry.register(Arc::new(im_tools::ImReadImageTool));
+    registry.register(Arc::new(browser_tools::BrowserNavigateTool));
+    registry.register(Arc::new(browser_tools::BrowserEvaluateTool));
+    registry.register(Arc::new(browser_tools::BrowserScreenshotTool));
+    registry.register(Arc::new(browser_tools::BrowserTabsTool));
+    registry.register(Arc::new(browser_tools::StagehandNavigateTool));
+    registry.register(Arc::new(browser_tools::StagehandScreenshotTool));
+    registry.register(Arc::new(browser_tools::StagehandObserveTool));
+    registry.register(Arc::new(browser_tools::StagehandExtractTool));
+    registry.register(Arc::new(browser_tools::StagehandActTool));
+    registry.register(Arc::new(browser_tools::StagehandTabsTool));
     registry.register(Arc::new(subagent_tools::SubagentTool));
     registry.register(Arc::new(subagent_tools::ListAgentsTool));
     registry.register(Arc::new(subagent_tools::SendMessageTool));
@@ -167,6 +224,7 @@ mod tests {
             session: None,
             subagents: None,
             invoker: None,
+            active_host: Arc::new(std::sync::Mutex::new("local".into())),
             permission_mode: "workspace-write".into(),
             approval_policy: "ask".into(),
             additional_writable_roots: vec![],
@@ -268,6 +326,7 @@ mod more_tests {
             session: None,
             subagents: None,
             invoker: None,
+            active_host: Arc::new(std::sync::Mutex::new("local".into())),
             permission_mode: "workspace-write".into(),
             approval_policy: "ask".into(),
             additional_writable_roots: vec![],
@@ -275,6 +334,68 @@ mod more_tests {
             provider: "deepseek-official".into(),
             model_supports_images: true,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn browser_cdp_tools_navigate_evaluate_screenshot_and_tabs() {
+        let has_chrome = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|d| d.join("chromium").is_file() || d.join("google-chrome").is_file());
+        if !has_chrome {
+            return;
+        }
+        // Minimal local HTTP server.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { break };
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    let body = "<html><head><title>Browser Test Page</title></head><body><h1 id='h'>Hello Browser</h1><button id='b' onclick=\"document.getElementById('h').textContent='Clicked'\">Click</button><a href='/x'>Link</a></body></html>";
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = dsh_config::RuntimeConfig::for_profile("headless", tmp.path());
+        let runtime = Arc::new(ToolRuntime::from_config(&cfg));
+        let ctx = ctx_with_runtime(tmp.path(), runtime.clone());
+        let reg = ToolRegistry::new();
+        register_builtin_tools(&reg, &runtime);
+        let url = format!("http://127.0.0.1:{port}/");
+        let nav = reg
+            .execute("browser_navigate", json!({"url": url}), &ctx, "b1")
+            .await;
+        assert!(nav.is_error != Some(true), "navigate failed: {}", nav.content);
+        assert!(nav.content.contains("Browser Test Page"), "{}", nav.content);
+        let eval = reg
+            .execute("browser_evaluate", json!({"expression": "2 + 2"}), &ctx, "b2")
+            .await;
+        assert_eq!(eval.content.trim(), "4");
+        let click = reg
+            .execute(
+                "browser_evaluate",
+                json!({"expression": "document.querySelector('#b').click(); document.querySelector('#h').textContent"}),
+                &ctx,
+                "b3",
+            )
+            .await;
+        assert_eq!(click.content.trim(), "\"Clicked\"");
+        let shot_path = tmp.path().join("shot.png");
+        let shot = reg
+            .execute("browser_screenshot", json!({"path": shot_path.to_str().unwrap()}), &ctx, "b4")
+            .await;
+        assert!(shot.is_error != Some(true), "{}", shot.content);
+        let bytes = std::fs::read(&shot_path).unwrap();
+        assert_eq!(&bytes[..4], &[0x89, 0x50, 0x4E, 0x47]);
+        let observe = reg.execute("stagehand_observe", json!({}), &ctx, "b5").await;
+        assert!(observe.content.contains("Browser Test Page") && observe.content.contains("Clicked"), "{}", observe.content);
+        let tabs = reg.execute("browser_tabs", json!({"action": "list"}), &ctx, "b6").await;
+        assert!(tabs.content.contains("Browser Test Page"), "{}", tabs.content);
+        server.abort();
     }
 
     #[tokio::test]
@@ -514,6 +635,9 @@ mod workflow_tests {
                 serde_json::to_string(&json!({"tool": name, "echo": args.get("text")})).unwrap(),
             ))
         }
+        fn names(&self) -> Vec<String> {
+            vec!["echo".into()]
+        }
     }
 
     #[tokio::test]
@@ -534,6 +658,7 @@ mod workflow_tests {
             session: None,
             subagents: None,
             invoker: Some(Arc::new(MockInvoker)),
+            active_host: Arc::new(std::sync::Mutex::new("local".into())),
             permission_mode: "workspace-write".into(),
             approval_policy: "ask".into(),
             additional_writable_roots: vec![],
@@ -574,6 +699,7 @@ inspect(`got ${r.echo}`);
             session: None,
             subagents: Some(Arc::new(MockSub)),
             invoker: None,
+            active_host: Arc::new(std::sync::Mutex::new("local".into())),
             permission_mode: "workspace-write".into(),
             approval_policy: "ask".into(),
             additional_writable_roots: vec![],

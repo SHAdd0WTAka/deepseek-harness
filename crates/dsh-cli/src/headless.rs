@@ -558,8 +558,20 @@ pub async fn run(args: Vec<String>, mut config: RuntimeConfig) -> i32 {
     // Headless uses launch-time credentials only.
     config.include_managed_credentials = false;
 
-    // Validate credential before creating a session.
-    if let Err(e) = config.validate_api_key() {
+    // Validate credential before creating a session. The account route uses the
+    // stored OAuth grant instead of an API-key environment variable.
+    let using_account = config.model.provider == "deepseek-account";
+    if using_account {
+        if dsh_account::load_tokens().is_none() {
+            let msg = "MISSING_CREDENTIAL: no signed-in DeepSeek account; run `dsh account login`";
+            if json_mode {
+                json_error(msg);
+            } else {
+                eprintln!("dsh: {msg}");
+            }
+            return 1;
+        }
+    } else if let Err(e) = config.validate_api_key() {
         if json_mode {
             json_error(&format!("{}: {}", e.code, e.message));
         } else {

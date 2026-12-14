@@ -2,6 +2,16 @@
 resolver = "2"
 members = [
   "crates/dsh-core",
+  "crates/dsh-js",
+  "crates/dsh-browser",
+  "crates/dsh-computer-use",
+  "crates/dsh-ssh",
+  "crates/dsh-telemetry",
+  "crates/dsh-connectors",
+  "crates/dsh-account",
+  "crates/dsh-market",
+  "crates/dsh-office",
+  "crates/dsh-desktop",
   "crates/dsh-config",
   "crates/dsh-session",
   "crates/dsh-llm",
@@ -43,6 +53,7 @@ tempfile = "3.23.0"
 thiserror = "2.0.17"
 tokio = { version = "1.52.3", features = ["full"] }
 tokio-stream = "0.1.17"
+tokio-tungstenite = "0.28.0"
 tokio-util = { version = "0.7.17", features = ["rt"] }
 tower-http = { version = "0.6.6", features = ["cors"] }
 tracing = "0.1.41"
@@ -50,7 +61,18 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.23.2", features = ["v4", "serde"] }
 walkdir = "2.5.0"
 
+boa_engine = { version = "0.22.0", default-features = false }
 dsh-core = { path = "crates/dsh-core" }
+dsh-js = { path = "crates/dsh-js" }
+dsh-browser = { path = "crates/dsh-browser" }
+dsh-computer-use = { path = "crates/dsh-computer-use" }
+dsh-ssh = { path = "crates/dsh-ssh" }
+dsh-telemetry = { path = "crates/dsh-telemetry" }
+dsh-connectors = { path = "crates/dsh-connectors" }
+dsh-account = { path = "crates/dsh-account" }
+dsh-market = { path = "crates/dsh-market" }
+dsh-office = { path = "crates/dsh-office" }
+dsh-desktop = { path = "crates/dsh-desktop" }
 dsh-config = { path = "crates/dsh-config" }
 dsh-session = { path = "crates/dsh-session" }
 dsh-llm = { path = "crates/dsh-llm" }

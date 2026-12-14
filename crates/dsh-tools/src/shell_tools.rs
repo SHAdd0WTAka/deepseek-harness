@@ -94,11 +94,17 @@ impl Tool for BashTool {
             .get("run_in_background")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let cwd = match args.get("workdir").and_then(Value::as_str) {
-            Some(w) if !w.trim().is_empty() => resolve_path(&ctx.cwd_path(), w),
-            _ => ctx.cwd_path(),
+        let is_remote = crate::host_tools::active_host(ctx) != "local"
+            && !crate::host_tools::active_host(ctx).is_empty();
+        let cwd = if is_remote {
+            ctx.cwd_path()
+        } else {
+            match args.get("workdir").and_then(Value::as_str) {
+                Some(w) if !w.trim().is_empty() => resolve_path(&ctx.cwd_path(), w),
+                _ => ctx.cwd_path(),
+            }
         };
-        if !cwd.is_dir() {
+        if !is_remote && !cwd.is_dir() {
             return Err(HarnessError::invalid_args(format!(
                 "invalid arguments: workdir \"{}\" is not a directory",
                 cwd.display()
@@ -107,7 +113,26 @@ impl Tool for BashTool {
         let runtime = ctx.runtime::<ToolRuntime>().ok_or_else(|| {
             HarnessError::new("TOOL_CONTEXT_UNAVAILABLE", "shell runtime services are not mounted")
         })?;
-        let (argv, sandbox_meta) = sandbox_argv(ctx, command, &cwd);
+        let remote = crate::host_tools::remote_host(ctx)?;
+        let (argv, sandbox_meta, effective_cwd) = if let Some(host) = &remote {
+            let remote_cwd = args
+                .get("workdir")
+                .and_then(Value::as_str)
+                .filter(|w| !w.trim().is_empty())
+                .map(str::to_string)
+                .or_else(|| host.config.cwd.clone())
+                .unwrap_or_else(|| ctx.cwd_path().to_string_lossy().to_string());
+            let script = format!("bash -lc {}", dsh_ssh::shell_quote(command));
+            let argv = host.ssh_argv(&host.remote_command(&remote_cwd, &script));
+            (
+                Some(argv),
+                json!({"mode": ctx.permission_mode, "enforcement": "ssh", "host": host.name, "denied": false}),
+                remote_cwd,
+            )
+        } else {
+            let (argv, meta) = sandbox_argv(ctx, command, &cwd);
+            (argv, meta, cwd.to_string_lossy().to_string())
+        };
         let env = vec![
             ("DSH_SESSION_ID".into(), ctx.session_id.clone()),
             ("DSH_AGENT_ID".into(), ctx.agent_id.clone()),
@@ -177,7 +202,7 @@ impl Tool for BashTool {
         let content = job.full_output();
         let status = job.info();
         Ok(ToolOutput::ok(content).with_meta(json!({
-            "cwd": cwd,
+            "cwd": effective_cwd,
             "exitCode": status.exit_code,
             "signal": status.signal,
             "sandbox": sandbox_meta,

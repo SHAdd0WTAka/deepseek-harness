@@ -73,6 +73,7 @@ pub struct HarnessRuntime {
     pub events: EventBus,
     pub store: SessionStore,
     pub mcp_errors: Vec<Value>,
+    pub telemetry: Option<dsh_telemetry::TelemetryExporter>,
     agents: StdMutex<HashMap<String, Arc<Agent>>>,
     pub config_lock: RwLock<()>,
 }
@@ -96,6 +97,18 @@ impl HarnessRuntime {
         register_mcp_tools(&registry, &tools);
         let router = LlmRouter::from_runtime(&config);
         let events = EventBus::new();
+        let telemetry = match &dsh_config::load_settings().telemetry {
+            Some(t) if t.enabled && !t.endpoint.trim().is_empty() => {
+                match dsh_telemetry::TelemetryExporter::new(t) {
+                    Ok(exp) => Some(exp),
+                    Err(e) => {
+                        eprintln!("dsh: telemetry disabled: {}", e.message);
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
         let runtime = Arc::new(Self {
             config,
             router,
@@ -104,11 +117,13 @@ impl HarnessRuntime {
             events,
             store,
             mcp_errors,
+            telemetry,
             agents: StdMutex::new(HashMap::new()),
             config_lock: RwLock::new(()),
         });
         Self::install_job_notifier(&runtime);
         Self::spawn_scheduler(&runtime);
+        Self::spawn_telemetry(&runtime);
         Ok(runtime)
     }
 
@@ -157,6 +172,35 @@ impl HarnessRuntime {
                     tokio::spawn(async move {
                         deliver_schedule_task(rt, task).await;
                     });
+                }
+            }
+        });
+    }
+
+    fn spawn_telemetry(runtime: &Arc<Self>) {
+        let Some(exporter) = runtime.telemetry.clone() else { return };
+        let events = runtime.events.clone();
+        tokio::spawn(async move {
+            let mut rx = events.subscribe().await;
+            loop {
+                match rx.recv().await {
+                    Ok(env) => {
+                        let span_name = env.topic.replace('/', ".");
+                        let mut attrs = json!({"topic": env.topic});
+                        if let Some(obj) = env.payload.as_object() {
+                            for key in ["sessionId", "status", "tool", "callId", "name", "parentSessionId"] {
+                                if let Some(v) = obj.get(key) {
+                                    attrs[key] = v.clone();
+                                }
+                            }
+                            if let Some(ev) = obj.get("event").and_then(|e| e.get("type")) {
+                                attrs["eventType"] = ev.clone();
+                            }
+                        }
+                        exporter.record(&span_name, attrs, 0);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         });

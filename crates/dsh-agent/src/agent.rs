@@ -244,6 +244,7 @@ pub struct Agent {
     skill_catalog_sent: Mutex<bool>,
     child_counter: AtomicU64,
     last_result: RwLock<Option<String>>,
+    active_host: Arc<std::sync::Mutex<String>>,
 }
 
 impl Agent {
@@ -384,6 +385,7 @@ impl Agent {
             skill_catalog_sent: Mutex::new(skill_catalog_sent),
             child_counter: AtomicU64::new(0),
             last_result: RwLock::new(None),
+            active_host: Arc::new(std::sync::Mutex::new("local".into())),
         });
         let _ = agent.self_weak.set(Arc::downgrade(&agent));
         agent.runtime.register_agent(&agent);
@@ -1062,6 +1064,7 @@ impl Agent {
             session: Some(self.handle.clone() as Arc<dyn SessionBridge>),
             subagents: Some(self.clone() as Arc<dyn SubagentControl>),
             invoker: Some(self.runtime.registry.clone() as Arc<dyn dsh_core::ToolInvoker>),
+            active_host: self.active_host.clone(),
             permission_mode,
             approval_policy,
             additional_writable_roots: self.runtime.config.additional_writable_roots.clone(),

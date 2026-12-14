@@ -13,6 +13,7 @@ dsh-llm.workspace = true
 dsh-mcp.workspace = true
 dsh-session.workspace = true
 dsh-tools.workspace = true
+dsh-telemetry.workspace = true
 futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true

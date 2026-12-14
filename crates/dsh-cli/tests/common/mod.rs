@@ -32,6 +32,9 @@ pub enum Scenario {
     Plan,
     McpResource,
     Lsp,
+    ComputerUse,
+    Ssh,
+    Market,
 }
 
 pub struct MockState {
@@ -478,6 +481,74 @@ fn build_sse(scenario: &Scenario, body: &Value, idx: usize) -> String {
                 "call_lsp_1",
                 "lsp",
                 &json!({"operation": "hover", "file_path": "main.rs", "line": 1, "character": 1}).to_string(),
+            )
+        }
+        Scenario::ComputerUse => {
+            let info = analyze(body);
+            if let Some((name, text)) = &info.tool_result {
+                if name == "cua_screenshot" {
+                    let ok = text.contains("Screenshot saved");
+                    return sse_text(model, if ok { "CUA OK" } else { "CUA BAD" });
+                }
+            }
+            sse_tool_call(
+                model,
+                "call_cua_1",
+                "cua_screenshot",
+                &json!({"path": "cua-shot.png"}).to_string(),
+            )
+        }
+        Scenario::Ssh => {
+            let info = analyze(body);
+            if let Some((name, text)) = &info.tool_result {
+                match name.as_str() {
+                    "change_host" => {
+                        return sse_tool_call(
+                            model,
+                            "call_ssh_bash",
+                            "bash",
+                            &json!({"description": "Print remote marker", "command": "echo remote-ok"}).to_string(),
+                        );
+                    }
+                    "bash" => {
+                        let ok = text.contains("remote-ok");
+                        let reply = if ok { "SSH OK".to_string() } else { format!("SSH BAD: {text}") };
+                        return sse_text(model, &reply);
+                    }
+                    _ => {}
+                }
+            }
+            sse_tool_call(
+                model,
+                "call_change_host",
+                "change_host",
+                &json!({"host": "fake"}).to_string(),
+            )
+        }
+        Scenario::Market => {
+            let info = analyze(body);
+            if let Some((name, text)) = &info.tool_result {
+                match name.as_str() {
+                    "plugin_market" if text.contains("@acme/demo") && !text.contains("application") => {
+                        return sse_tool_call(
+                            model,
+                            "call_market_install",
+                            "plugin_market",
+                            &json!({"action": "install", "package": "@acme/demo"}).to_string(),
+                        );
+                    }
+                    "plugin_market" => {
+                        let ok = text.contains("restart-required") || text.contains("@acme/demo");
+                        return sse_text(model, if ok { "MARKET OK" } else { "MARKET BAD" });
+                    }
+                    _ => {}
+                }
+            }
+            sse_tool_call(
+                model,
+                "call_market_search",
+                "plugin_market",
+                &json!({"action": "search", "query": "demo"}).to_string(),
             )
         }
         Scenario::AuthError | Scenario::HttpServerError => sse_text(model, "unreachable"),

@@ -118,6 +118,9 @@ pub trait ToolInvoker: Send + Sync {
         ctx: &ToolContext,
         call_id: &str,
     ) -> Result<ToolOutput>;
+    fn names(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Execution context handed to every tool call.
@@ -137,6 +140,8 @@ pub struct ToolContext {
     pub session: Option<Arc<dyn SessionBridge>>,
     pub subagents: Option<Arc<dyn SubagentControl>>,
     pub invoker: Option<Arc<dyn ToolInvoker>>,
+    /// Active execution host id; `"local"` or a configured SSH host name.
+    pub active_host: Arc<std::sync::Mutex<String>>,
     pub permission_mode: String,
     pub approval_policy: String,
     pub additional_writable_roots: Vec<PathBuf>,

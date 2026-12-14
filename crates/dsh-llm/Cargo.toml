@@ -16,4 +16,5 @@ tokio-util.workspace = true
 tracing.workspace = true
 dsh-core.workspace = true
 dsh-config.workspace = true
+dsh-account.workspace = true
 tokio-stream.workspace = true

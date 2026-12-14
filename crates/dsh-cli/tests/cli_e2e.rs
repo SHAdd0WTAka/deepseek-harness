@@ -436,3 +436,261 @@ async fn lsp_tool_queries_configured_stdio_server() {
     let events = parse_jsonl(&out.stdout);
     assert_eq!(events.last().unwrap()["text"], "LSP RESULT: OK");
 }
+
+#[tokio::test]
+async fn computer_use_screenshot_under_xvfb() {
+    if !std::path::Path::new("/usr/bin/Xvfb").exists() {
+        return;
+    }
+    let mock = spawn_mock(Scenario::ComputerUse).await;
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let display = format!(":{}", 120 + (std::process::id() % 50));
+    let mut xvfb = tokio::process::Command::new("Xvfb")
+        .args([display.as_str(), "-screen", "0", "800x600x24"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn Xvfb");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let mut envs = env_for(home.path(), &mock.base_url);
+    envs.push(("DISPLAY".to_string(), display.clone()));
+    let env_refs: Vec<(&str, String)> = envs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let out = run_dsh(
+        &["--profile", "headless", "--json", "take a screenshot"],
+        &env_refs,
+        cwd.path(),
+        None,
+    )
+    .await;
+    let _ = xvfb.start_kill();
+    assert_eq!(out.status, Some(0), "stderr: {}", out.stderr);
+    let events = parse_jsonl(&out.stdout);
+    assert_eq!(events.last().unwrap()["text"], "CUA OK");
+    let bytes = std::fs::read(cwd.path().join("cua-shot.png")).expect("screenshot file");
+    assert_eq!(&bytes[..4], &[0x89, 0x50, 0x4E, 0x47]);
+}
+
+#[tokio::test]
+async fn ssh_execution_host_switches_and_runs_remote_command() {
+    let mock = spawn_mock(Scenario::Ssh).await;
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let bin_dir = tempfile::tempdir().unwrap();
+    let fake_ssh = bin_dir.path().join("ssh");
+    std::fs::write(
+        &fake_ssh,
+        "#!/bin/sh\nfor last; do :; done\nexec /bin/bash -c \"$last\"\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755));
+    }
+    let settings = json!({
+        "ssh_hosts": {
+            "fake": {"host": "fake.example", "cwd": cwd.path().to_str().unwrap()}
+        }
+    });
+    std::fs::write(home.path().join("settings.json"), serde_json::to_string_pretty(&settings).unwrap()).unwrap();
+    let mut envs = env_for(home.path(), &mock.base_url);
+    let old_path = std::env::var("PATH").unwrap_or_default();
+    envs.push(("PATH".to_string(), format!("{}:{old_path}", bin_dir.path().display())));
+    let env_refs: Vec<(&str, String)> = envs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let out = run_dsh(
+        &["--profile", "headless", "--json", "run on remote host"],
+        &env_refs,
+        cwd.path(),
+        None,
+    )
+    .await;
+    assert_eq!(out.status, Some(0), "stderr: {}", out.stderr);
+    let events = parse_jsonl(&out.stdout);
+    assert_eq!(events.last().unwrap()["text"], "SSH OK");
+    assert!(events.iter().any(|e| e["type"] == "tool_call" && e["tool"] == "change_host"));
+    assert!(events.iter().any(|e| e["type"] == "tool_call" && e["tool"] == "bash"));
+}
+
+#[tokio::test]
+async fn plugin_market_search_and_install_into_profile() {
+    // Local HTTP registry returning one plugin.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let reg_port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else { break };
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req.lines().next().unwrap_or("").to_string();
+                let (status, ctype, body) = if path.contains("/plugins") {
+                    ("200 OK", "application/json", json!({
+                        "plugins": [{
+                            "name": "@acme/demo",
+                            "title": "Demo Plugin",
+                            "description": "Demo plugin for tests",
+                            "version": "1.0.0",
+                            "downloadUrl": format!("http://127.0.0.1:{reg_port}/bundle.tgz")
+                        }]
+                    }).to_string())
+                } else if path.contains("/bundle.tgz") {
+                    ("200 OK", "application/octet-stream", "fake-bundle-bytes".to_string())
+                } else {
+                    ("404 Not Found", "text/plain", "not found".to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let mock = spawn_mock(Scenario::Market).await;
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let settings = json!({"plugin_market_url": format!("http://127.0.0.1:{reg_port}")});
+    std::fs::write(home.path().join("settings.json"), serde_json::to_string_pretty(&settings).unwrap()).unwrap();
+    let envs = env_for(home.path(), &mock.base_url);
+    let env_refs: Vec<(&str, String)> = envs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let out = run_dsh(
+        &[
+            "--profile",
+            "headless",
+            "--permission-mode",
+            "danger-full-access",
+            "--json",
+            "install demo plugin",
+        ],
+        &env_refs,
+        cwd.path(),
+        None,
+    )
+    .await;
+    server.abort();
+    assert_eq!(out.status, Some(0), "stderr: {}", out.stderr);
+    let events = parse_jsonl(&out.stdout);
+    assert_eq!(events.last().unwrap()["text"], "MARKET OK");
+    let pkg = std::fs::read_to_string(home.path().join("profiles/headless/package.json")).unwrap();
+    assert!(pkg.contains("@acme/demo"), "package.json missing installed plugin: {pkg}");
+    let plugins_dir = home.path().join("profiles/headless/plugins");
+    assert!(plugins_dir.is_dir());
+    assert!(std::fs::read_dir(&plugins_dir).unwrap().count() >= 2, "expected record and bundle artifact");
+}
+
+#[tokio::test]
+async fn account_oauth_device_flow_login_status_logout_and_llm_route() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // Local OAuth server: device authorization + token endpoint (pending once then token).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let oauth_port = listener.local_addr().unwrap().port();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls_srv = calls.clone();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else { break };
+            let calls_inner = calls_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first = req.lines().next().unwrap_or("").to_string();
+                let (ctype, body) = if first.starts_with("POST /device") {
+                    (
+                        "application/json",
+                        json!({
+                            "device_code": "device-123",
+                            "user_code": "ABCD-EFGH",
+                            "verification_uri": format!("http://127.0.0.1:{oauth_port}/verify"),
+                            "expires_in": 120,
+                            "interval": 1
+                        })
+                        .to_string(),
+                    )
+                } else if first.starts_with("POST /token") {
+                    let count = calls_inner.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if count == 1 {
+                        (
+                            "application/json",
+                            json!({"error": "authorization_pending"}).to_string(),
+                        )
+                    } else {
+                        (
+                            "application/json",
+                            json!({
+                                "access_token": "account-token-xyz",
+                                "refresh_token": "refresh-xyz",
+                                "token_type": "Bearer",
+                                "expires_in": 3600,
+                                "email": "tester@example.com"
+                            })
+                            .to_string(),
+                        )
+                    }
+                } else {
+                    ("text/plain", "not found".to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let settings = json!({
+        "account": {
+            "device_authorization_endpoint": format!("http://127.0.0.1:{oauth_port}/device"),
+            "token_endpoint": format!("http://127.0.0.1:{oauth_port}/token"),
+            "client_id": "dsh-test-client"
+        }
+    });
+    std::fs::write(home.path().join("settings.json"), serde_json::to_string_pretty(&settings).unwrap()).unwrap();
+    let envs = vec![("DSH_HOME".to_string(), home.path().to_string_lossy().to_string())];
+    let env_refs: Vec<(&str, String)> = envs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let out = run_dsh(&["account", "login"], &env_refs, cwd.path(), None).await;
+    server.abort();
+    assert_eq!(out.status, Some(0), "stderr: {}", out.stderr);
+    assert!(out.stdout.contains("ABCD-EFGH"), "{}", out.stdout);
+    assert!(out.stdout.contains("Signed in as tester@example.com"), "{}", out.stdout);
+    let tokens: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(home.path().join("account.json")).unwrap()).unwrap();
+    assert_eq!(tokens["access_token"], "account-token-xyz");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(home.path().join("account.json")).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let status = run_dsh(&["account", "status"], &env_refs, cwd.path(), None).await;
+    assert_eq!(status.status, Some(0));
+    let status_json: serde_json::Value = serde_json::from_str(status.stdout.trim()).unwrap();
+    assert_eq!(status_json["signedIn"], true);
+    assert_eq!(status_json["email"], "tester@example.com");
+    // The deepseek-account LLM route sends the stored access token as x-api-key.
+    let mock = spawn_mock(Scenario::Text("account route ok".into())).await;
+    let account_envs = vec![
+        ("DSH_HOME", home.path().to_string_lossy().to_string()),
+        ("DEEPSEEK_BASE_URL", mock.base_url.clone()),
+        ("DSH_RETRY_DELAY_MS", "1".into()),
+    ];
+    let out = run_dsh(
+        &["--profile", "headless", "--provider", "deepseek-account", "--model", "deepseek-flash", "hello"],
+        &account_envs,
+        cwd.path(),
+        None,
+    )
+    .await;
+    assert_eq!(out.status, Some(0), "stderr: {}", out.stderr);
+    assert_eq!(out.stdout.trim(), "account route ok");
+    assert_eq!(mock.state.auth_headers.lock().unwrap()[0], "account-token-xyz");
+    let logout = run_dsh(&["account", "logout"], &env_refs, cwd.path(), None).await;
+    assert_eq!(logout.status, Some(0));
+    assert!(!home.path().join("account.json").exists());
+}

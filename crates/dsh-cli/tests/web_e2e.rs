@@ -54,25 +54,16 @@ async fn web_ui_assets_health_sessions_prompt_and_files() {
 
     let html = client.get(format!("{}/", server.base)).send().await.unwrap().text().await.unwrap();
     assert!(html.contains("DeepSeek Harness"));
-    assert!(html.contains("/assets/app.js"));
+    assert!(html.contains("/ui/new-session"));
+    assert!(html.contains("--bg"));
+    assert!(!html.contains("<script"));
+    // The server-rendered UI has no client-side JavaScript asset.
     let js = client
         .get(format!("{}/assets/app.js", server.base))
         .send()
         .await
-        .unwrap()
-        .text()
-        .await
         .unwrap();
-    assert!(js.contains("/api/sessions"));
-    let css = client
-        .get(format!("{}/assets/style.css", server.base))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(css.contains("--bg"));
+    assert_eq!(js.status().as_u16(), 404);
 
     let health: Value = client
         .get(format!("{}/api/health", server.base))
@@ -114,6 +105,16 @@ async fn web_ui_assets_health_sessions_prompt_and_files() {
         .await
         .unwrap();
     assert_eq!(created["session"]["id"], "web-session-1");
+    let session_html = client
+        .get(format!("{}/?session=web-session-1", server.base))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(session_html.contains("/ui/prompt"));
+    assert!(session_html.contains("/ui/settings"));
 
     let prompt: Value = client
         .post(format!("{}/api/sessions/web-session-1/prompt", server.base))
@@ -314,4 +315,91 @@ async fn web_user_question_and_approval_endpoints_roundtrip() {
         .await
         .unwrap();
     assert_eq!(approvals["approvals"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn web_telemetry_exports_otlp_spans_to_configured_endpoint() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    let capture = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else { break };
+            let tx = tx.clone();
+            tokio::spawn(async move {
+                let mut data = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut header_end = None;
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                        }
+                    }
+                    if let Some(he) = header_end {
+                        let headers = String::from_utf8_lossy(&data[..he]).to_lowercase();
+                        let len = headers
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        if data.len() >= he + len {
+                            let body = &data[he..he + len];
+                            if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
+                                let _ = tx.send(v);
+                            }
+                            break;
+                        }
+                    }
+                }
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+                    .await;
+            });
+        }
+    });
+    let mock = spawn_mock(Scenario::Text("telemetry answer".into())).await;
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let settings = json!({
+        "telemetry": {
+            "enabled": true,
+            "endpoint": format!("http://127.0.0.1:{port}"),
+            "service_name": "dsh-web-test"
+        }
+    });
+    std::fs::write(home.path().join("settings.json"), serde_json::to_string_pretty(&settings).unwrap()).unwrap();
+    let server = spawn_web(home.path(), cwd.path(), &mock.base_url).await;
+    let client = reqwest::Client::new();
+    let _: Value = client
+        .post(format!("{}/api/sessions", server.base))
+        .json(&json!({"id": "telemetry-session", "cwd": cwd.path().to_str().unwrap()}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let payload = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("telemetry export timed out")
+        .expect("telemetry channel closed");
+    capture.abort();
+    let spans = payload["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        .as_array()
+        .expect("spans array");
+    assert!(!spans.is_empty());
+    let names: Vec<&str> = spans.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert!(
+        names.iter().any(|n| n.starts_with("session.event")),
+        "span names: {names:?}"
+    );
+    let resource_attrs = &payload["resourceSpans"][0]["resource"]["attributes"];
+    assert!(resource_attrs.to_string().contains("dsh-web-test"));
 }

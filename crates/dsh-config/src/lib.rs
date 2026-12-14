@@ -883,6 +883,16 @@ pub struct Settings {
     pub web_fetch_provider: Option<String>,
     #[serde(default)]
     pub lsp_servers: BTreeMap<String, LspServerSettings>,
+    #[serde(default)]
+    pub ssh_hosts: BTreeMap<String, SshHostSettings>,
+    #[serde(default)]
+    pub telemetry: Option<TelemetrySettings>,
+    #[serde(default)]
+    pub im_connectors: BTreeMap<String, ImConnectorSettings>,
+    #[serde(default)]
+    pub account: Option<AccountSettings>,
+    #[serde(default)]
+    pub plugin_market_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -891,6 +901,56 @@ pub struct SettingsModel {
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
     pub max_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct AccountSettings {
+    #[serde(default)]
+    pub device_authorization_endpoint: String,
+    #[serde(default)]
+    pub token_endpoint: String,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub api_base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ImConnectorSettings {
+    pub kind: String,
+    #[serde(default)]
+    pub webhook_url: String,
+    #[serde(default)]
+    pub secret: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TelemetrySettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub service_name: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SshHostSettings {
+    pub host: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub user: Option<String>,
+    #[serde(default)]
+    pub identity_file: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

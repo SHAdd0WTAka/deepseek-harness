@@ -1,0 +1,12 @@
+[package]
+name = "dsh-office"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dsh-core.workspace = true
+dsh-config.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

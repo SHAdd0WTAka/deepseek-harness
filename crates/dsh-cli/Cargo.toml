@@ -43,5 +43,6 @@ path = "src/bin/mock-lsp-server.rs"
 [dev-dependencies]
 axum.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
 dsh-sdk.workspace = true
 tempfile.workspace = true

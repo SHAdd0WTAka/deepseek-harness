@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use dsh_config::{ModelConfig, RuntimeConfig, Settings, load_settings};
+use dsh_config::{ModelConfig, RuntimeConfig, Settings, is_opencode_provider, load_settings};
 use dsh_core::{
     CancelToken, ContentBlock, HarnessError, Message, Result, StreamChunk, ToolSchema,
 };
@@ -170,6 +170,24 @@ impl LlmRouter {
                 false,
             )) as Arc<dyn LlmProvider>,
         );
+        // Built-in OpenCode inference routes (OpenAI-compatible). Their API key
+        // is read from OPENCODE_API_KEY or OpenCode's local credential store.
+        for name in ["opencode-go", "opencode"] {
+            let mut opencode_cfg = cfg.model.clone();
+            opencode_cfg.provider = name.to_string();
+            opencode_cfg.base_url = None;
+            opencode_cfg.protocol = Some("openai".to_string());
+            opencode_cfg.api_key_env = "OPENCODE_API_KEY".to_string();
+            opencode_cfg.apply_provider_defaults();
+            map.insert(
+                name.to_string(),
+                Arc::new(openai::OpenAiProvider::from_model_config(
+                    &opencode_cfg,
+                    &cfg.cwd,
+                    cfg.include_managed_credentials,
+                )) as Arc<dyn LlmProvider>,
+            );
+        }
         let default_route = cfg.model.provider.clone();
         if !map.contains_key(&default_route) {
             let provider: Arc<dyn LlmProvider> = if is_openai_protocol(&cfg.model) {
@@ -181,7 +199,7 @@ impl LlmRouter {
         }
         let settings = load_settings();
         for (name, p) in &settings.providers {
-            let model_cfg = ModelConfig {
+            let mut model_cfg = ModelConfig {
                 provider: name.clone(),
                 model: cfg.model.model.clone(),
                 base_url: p.base_url.clone(),
@@ -192,6 +210,12 @@ impl LlmRouter {
                 thinking: cfg.model.thinking,
                 protocol: p.protocol.clone(),
             };
+            if is_opencode_provider(name) {
+                if model_cfg.api_key_env == "DEEPSEEK_API_KEY" {
+                    model_cfg.api_key_env = "OPENCODE_API_KEY".to_string();
+                }
+                model_cfg.apply_provider_defaults();
+            }
             let provider: Arc<dyn LlmProvider> = if is_openai_protocol(&model_cfg) {
                 Arc::new(openai::OpenAiProvider::from_model_config(&model_cfg, &cfg.cwd, cfg.include_managed_credentials))
             } else {
@@ -379,6 +403,9 @@ impl LlmRouter {
 fn is_openai_protocol(cfg: &ModelConfig) -> bool {
     if let Some(p) = &cfg.protocol {
         return p == "openai" || p == "openai-compatible";
+    }
+    if is_opencode_provider(&cfg.provider) {
+        return true;
     }
     let provider = cfg.provider.to_ascii_lowercase();
     provider.contains("openai") || provider.contains("openrouter") || provider.contains("ollama")

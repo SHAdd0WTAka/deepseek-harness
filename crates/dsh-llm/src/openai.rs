@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use dsh_config::ModelConfig;
+use dsh_config::{ModelConfig, OPENCODE_BASE_URL, is_opencode_provider};
 use dsh_core::{
     ContentBlock, FinishReason, HarnessError, Result, StreamChunk, TokenUsage, ToolSchema,
 };
@@ -44,7 +44,14 @@ impl OpenAiProvider {
             .config
             .base_url
             .clone()
-            .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+            .filter(|u| !u.trim().is_empty())
+            .unwrap_or_else(|| {
+                if is_opencode_provider(&self.config.provider) {
+                    OPENCODE_BASE_URL.to_string()
+                } else {
+                    "https://api.openai.com/v1".to_string()
+                }
+            });
         let base = base.trim_end_matches('/');
         if base.ends_with("/chat/completions") {
             base.to_string()
@@ -76,6 +83,19 @@ impl LlmProvider for OpenAiProvider {
             .json(&body);
         if !key.is_empty() {
             builder = builder.header("authorization", format!("Bearer {key}"));
+        }
+        let provider_name = if req.provider.trim().is_empty() {
+            self.config.provider.as_str()
+        } else {
+            req.provider.as_str()
+        };
+        if is_opencode_provider(provider_name) {
+            let session = match req.session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(id) if id.starts_with("ses_") => id.to_string(),
+                Some(id) => format!("ses_{}", id.replace('-', "_")),
+                None => format!("ses_dsh_{}", uuid::Uuid::new_v4().simple()),
+            };
+            builder = builder.header("x-opencode-session", session);
         }
         if req.cancel.is_cancelled() {
             return Err(HarnessError::aborted());
@@ -181,7 +201,31 @@ impl LlmProvider for OpenAiProvider {
     }
 }
 
+fn opencode_wire_model(provider: &str, model: &str) -> String {
+    let provider = provider.trim();
+    if provider == "opencode-go" {
+        let bare = model
+            .strip_prefix("opencode-go/")
+            .or_else(|| model.strip_prefix("opencode/"))
+            .unwrap_or(model);
+        format!("opencode-go/{bare}")
+    } else if provider == "opencode" {
+        let bare = model
+            .strip_prefix("opencode/")
+            .or_else(|| model.strip_prefix("opencode-go/"))
+            .unwrap_or(model);
+        format!("opencode/{bare}")
+    } else {
+        model.to_string()
+    }
+}
+
 fn serialize_openai_request(req: &GenerateRequest, cfg: &ModelConfig) -> Result<Value> {
+    let provider = if req.provider.trim().is_empty() {
+        cfg.provider.as_str()
+    } else {
+        req.provider.as_str()
+    };
     let mut messages = Vec::new();
     if let Some(s) = &req.system {
         messages.push(json!({"role": "system", "content": s}));
@@ -222,8 +266,13 @@ fn serialize_openai_request(req: &GenerateRequest, cfg: &ModelConfig) -> Result<
             _ => {}
         }
     }
+    let model = if is_opencode_provider(provider) {
+        opencode_wire_model(provider, &req.model)
+    } else {
+        req.model.clone()
+    };
     let mut body = json!({
-        "model": req.model,
+        "model": model,
         "stream": true,
         "messages": messages,
         "max_tokens": req.max_tokens.unwrap_or(cfg.max_tokens),

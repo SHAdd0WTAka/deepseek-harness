@@ -555,6 +555,7 @@ pub async fn run(args: Vec<String>, mut config: RuntimeConfig) -> i32 {
     if let Some(e) = &parsed.reasoning_effort {
         config.model.reasoning_effort = e.clone();
     }
+    config.model.apply_provider_defaults();
     // Headless uses launch-time credentials only.
     config.include_managed_credentials = false;
 

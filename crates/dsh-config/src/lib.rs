@@ -105,12 +105,24 @@ impl Default for ModelConfig {
     }
 }
 
+/// Providers backed by OpenCode's inference gateway (`opencode-go` is the
+/// subscription plan, `opencode` the free/usage route). Both speak the
+/// OpenAI-compatible Chat Completions protocol on opencode.ai.
+pub const OPENCODE_BASE_URL: &str = "https://opencode.ai/inference/openai/v1";
+
+pub fn is_opencode_provider(provider: &str) -> bool {
+    matches!(provider.trim(), "opencode-go" | "opencode")
+}
+
 impl ModelConfig {
     pub fn resolved_base_url(&self) -> String {
         if let Some(url) = &self.base_url {
             if !url.trim().is_empty() {
                 return url.trim().trim_end_matches('/').to_string();
             }
+        }
+        if is_opencode_provider(&self.provider) {
+            return OPENCODE_BASE_URL.to_string();
         }
         if let Ok(url) = std::env::var("DEEPSEEK_BASE_URL") {
             if !url.trim().is_empty() {
@@ -120,7 +132,30 @@ impl ModelConfig {
         "https://api.deepseek.com/anthropic".to_string()
     }
 
-    /// Effective API key from explicit config/env/.env/credentials.
+    /// Fill provider-specific defaults for OpenCode Go / OpenCode routes.
+    /// Explicit user configuration always wins.
+    pub fn apply_provider_defaults(&mut self) {
+        if !is_opencode_provider(&self.provider) {
+            return;
+        }
+        if self
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            self.base_url = Some(OPENCODE_BASE_URL.to_string());
+        }
+        if self.protocol.is_none() {
+            self.protocol = Some("openai".to_string());
+        }
+        if self.api_key_env == default_api_key_env() {
+            self.api_key_env = "OPENCODE_API_KEY".to_string();
+        }
+    }
+
+    /// Effective API key from explicit config/env/.env/OpenCode credentials.
     pub fn resolve_api_key(&self, cwd: &Path, include_managed: bool) -> Option<String> {
         if let Some(key) = &self.api_key {
             if !key.trim().is_empty() {
@@ -139,6 +174,11 @@ impl ModelConfig {
         }
         if let Some(v) = dotenv_get(&dsh_home().join(".env"), &self.api_key_env) {
             return Some(v);
+        }
+        if is_opencode_provider(&self.provider) {
+            if let Some(v) = opencode_stored_credential() {
+                return Some(v);
+            }
         }
         if include_managed {
             if let Some(v) = managed_credential(&self.api_key_env) {
@@ -617,6 +657,139 @@ pub fn dotenv_get(path: &Path, key: &str) -> Option<String> {
     map.get(key).cloned()
 }
 
+fn opencode_db_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        let xdg = xdg.trim();
+        if !xdg.is_empty() {
+            out.push(expand_tilde(xdg).join("opencode").join("opencode.db"));
+        }
+    }
+    let home = home_dir();
+    out.push(home.join(".local/share/opencode/opencode.db"));
+    out.push(home.join(".local/share/oc-go/opencode/opencode.db"));
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn opencode_auth_json_candidates() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for db in opencode_db_candidates() {
+        if let Some(dir) = db.parent() {
+            out.push(dir.join("auth.json"));
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn parse_opencode_credential_value(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        for key in ["key", "access", "access_token", "token"] {
+            if let Some(s) = value.get(key).and_then(Value::as_str) {
+                if !s.trim().is_empty() {
+                    return Some(s.trim().to_string());
+                }
+            }
+        }
+        if let Some(inner) = value.get("credential") {
+            return match inner {
+                Value::String(s) => parse_opencode_credential_value(s),
+                other => parse_opencode_credential_value(&other.to_string()),
+            };
+        }
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Read the active `opencode-go` (or `opencode`) credential from an OpenCode
+/// SQLite state database. Opened strictly read-only so a running OpenCode
+/// instance keeps ownership of its store.
+pub fn opencode_credential_from_db(path: &Path) -> Option<String> {
+    if !path.is_file() {
+        return None;
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(path, flags).ok()?;
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(250));
+    for integration in ["opencode-go", "opencode"] {
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value FROM credential WHERE integration_id = ?1 AND active = 1 ORDER BY time_updated DESC LIMIT 1",
+                [integration],
+                |row| row.get(0),
+            )
+            .ok();
+        if let Some(raw) = value {
+            if let Some(key) = parse_opencode_credential_value(&raw) {
+                return Some(key);
+            }
+        }
+    }
+    None
+}
+
+/// Legacy OpenCode `auth.json` reader (`{"opencode-go":{"type":"api","key":"..."}}`).
+pub fn opencode_credential_from_auth_json(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let data: Value = serde_json::from_str(&text).ok()?;
+    for integration in ["opencode-go", "opencode"] {
+        if let Some(entry) = data.get(integration) {
+            if let Some(s) = entry.as_str() {
+                if !s.trim().is_empty() {
+                    return Some(s.trim().to_string());
+                }
+            }
+            for key in ["key", "access", "access_token", "token"] {
+                if let Some(s) = entry.get(key).and_then(Value::as_str) {
+                    if !s.trim().is_empty() {
+                        return Some(s.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Active OpenCode Go credential from OpenCode's local store. Set
+/// `DSH_OPENCODE_DB` to point at a specific `opencode.db` (or `OPENCODE_API_KEY`
+/// remains the explicit env override). No secret is copied or logged.
+pub fn opencode_stored_credential() -> Option<String> {
+    if let Ok(explicit) = std::env::var("DSH_OPENCODE_DB") {
+        let raw = explicit.trim();
+        if !raw.is_empty() {
+            let path = expand_tilde(raw);
+            if let Some(key) = opencode_credential_from_db(&path) {
+                return Some(key);
+            }
+            if let Some(parent) = path.parent() {
+                return opencode_credential_from_auth_json(&parent.join("auth.json"));
+            }
+            return None;
+        }
+    }
+    for path in opencode_db_candidates() {
+        if let Some(key) = opencode_credential_from_db(&path) {
+            return Some(key);
+        }
+    }
+    for path in opencode_auth_json_candidates() {
+        if let Some(key) = opencode_credential_from_auth_json(&path) {
+            return Some(key);
+        }
+    }
+    None
+}
+
 /// Read a managed credential from `$DSH_HOME/.credentials.yaml` (supports a
 /// top-level map and `apiKeys: { ENV_NAME: key }`).
 pub fn managed_credential(env_name: &str) -> Option<String> {
@@ -840,6 +1013,7 @@ pub fn resolve_runtime_config(
     }
     // Settings overrides persisted by Web/SDK interfaces.
     apply_settings(&mut cfg)?;
+    cfg.model.apply_provider_defaults();
     // Environment overrides used by headless/SDK deployments.
     if let Ok(mode) = std::env::var("DSH_PERMISSION_MODE") {
         if !mode.trim().is_empty() {
@@ -856,6 +1030,7 @@ pub fn resolve_runtime_config(
             cfg.model.provider = provider.trim().to_string();
         }
     }
+    cfg.model.apply_provider_defaults();
     if let Ok(url) = std::env::var("DEEPSEEK_BASE_URL") {
         if !url.trim().is_empty() && cfg.model.base_url.is_none() {
             cfg.model.base_url = Some(url.trim().to_string());
@@ -1219,5 +1394,52 @@ mod tests {
     fn split_scoped_spec() {
         assert_eq!(split_pkg_spec("@scope/pkg@1.2.3"), ("@scope/pkg".into(), "1.2.3".into()));
         assert_eq!(split_pkg_spec("foo"), ("foo".into(), "latest".into()));
+    }
+
+    #[test]
+    fn opencode_credential_reads_active_sqlite_credential() {
+        let dir = std::env::temp_dir().join(format!("dsh-opencode-db-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("opencode.db");
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE credential (
+                id text PRIMARY KEY,
+                integration_id text,
+                label text NOT NULL,
+                value text NOT NULL,
+                active integer,
+                time_updated integer NOT NULL
+            );
+            INSERT INTO credential VALUES ('old','opencode-go','API key','{\"type\":\"key\",\"key\":\"expired-key\"}',0,1);
+            INSERT INTO credential VALUES ('new','opencode-go','OpenCode Go','{\"type\":\"key\",\"key\":\"active-key\"}',1,2);",
+        )
+        .unwrap();
+        drop(conn);
+        assert_eq!(
+            opencode_credential_from_db(&db).as_deref(),
+            Some("active-key")
+        );
+        let auth = dir.join("auth.json");
+        std::fs::write(&auth, r#"{"opencode-go":{"type":"api","key":"legacy-key"}}"#).unwrap();
+        assert_eq!(
+            opencode_credential_from_auth_json(&auth).as_deref(),
+            Some("legacy-key")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn opencode_provider_defaults_are_applied() {
+        let mut cfg = ModelConfig::default();
+        cfg.provider = "opencode-go".into();
+        cfg.model = "qwen3.8-max".into();
+        cfg.apply_provider_defaults();
+        assert_eq!(cfg.base_url.as_deref(), Some(OPENCODE_BASE_URL));
+        assert_eq!(cfg.protocol.as_deref(), Some("openai"));
+        assert_eq!(cfg.api_key_env, "OPENCODE_API_KEY");
+        assert!(is_opencode_provider("opencode-go"));
+        assert!(is_opencode_provider("opencode"));
+        assert!(!is_opencode_provider("deepseek-official"));
     }
 }

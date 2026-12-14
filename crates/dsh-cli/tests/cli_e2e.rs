@@ -694,3 +694,79 @@ async fn account_oauth_device_flow_login_status_logout_and_llm_route() {
     assert_eq!(logout.status, Some(0));
     assert!(!home.path().join("account.json").exists());
 }
+
+#[tokio::test]
+async fn opencode_go_provider_uses_openai_wire_and_local_credential_db() {
+    let mock = spawn_mock(Scenario::OpenAiToolWrite).await;
+    let home = tempfile::tempdir().unwrap();
+    let fake_user_home = tempfile::tempdir().unwrap();
+    let xdg_data = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let db_dir = xdg_data.path().join("opencode");
+    std::fs::create_dir_all(&db_dir).unwrap();
+    let db = db_dir.join("opencode.db");
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE credential (
+                id text PRIMARY KEY,
+                integration_id text,
+                label text NOT NULL,
+                value text NOT NULL,
+                active integer,
+                time_updated integer NOT NULL
+            );
+            INSERT INTO credential VALUES ('old','opencode-go','API key','{\"type\":\"key\",\"key\":\"expired-key\"}',0,1);
+            INSERT INTO credential VALUES ('active','opencode-go','OpenCode Go','{\"type\":\"key\",\"key\":\"oc_test_key\"}',1,2);",
+        )
+        .unwrap();
+    }
+    let settings = json!({
+        "providers": {
+            "opencode-go": {
+                "base_url": mock.base_url,
+                "protocol": "openai"
+            }
+        }
+    });
+    std::fs::write(home.path().join("settings.json"), serde_json::to_string_pretty(&settings).unwrap()).unwrap();
+    let envs: Vec<(String, String)> = vec![
+        ("DSH_HOME".into(), home.path().to_string_lossy().to_string()),
+        ("HOME".into(), fake_user_home.path().to_string_lossy().to_string()),
+        ("XDG_DATA_HOME".into(), xdg_data.path().to_string_lossy().to_string()),
+        ("DSH_RETRY_DELAY_MS".into(), "1".into()),
+    ];
+    let env_refs: Vec<(&str, String)> = envs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+    let out = run_dsh(
+        &[
+            "--profile",
+            "headless",
+            "--provider",
+            "opencode-go",
+            "--model",
+            "qwen3.8-max",
+            "write a greeting file",
+        ],
+        &env_refs,
+        cwd.path(),
+        None,
+    )
+    .await;
+    assert_eq!(out.status, Some(0), "stderr: {}", out.stderr);
+    assert_eq!(out.stdout.trim(), "OPENAI TOOL DONE");
+    assert_eq!(
+        std::fs::read_to_string(cwd.path().join("openai.txt")).unwrap(),
+        "from openai\n"
+    );
+    let requests = mock.state.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "expected tool call then follow-up");
+    assert_eq!(requests[0]["model"], "opencode-go/qwen3.8-max");
+    assert_eq!(requests[1]["model"], "opencode-go/qwen3.8-max");
+    assert!(requests[0]["stream"].as_bool().unwrap_or(false));
+    let auth = mock.state.auth_headers.lock().unwrap().clone();
+    assert_eq!(auth.len(), 2);
+    assert!(auth.iter().all(|h| h == "Bearer oc_test_key"), "auth: {auth:?}");
+    let sessions = mock.state.opencode_sessions.lock().unwrap().clone();
+    assert_eq!(sessions.len(), 2);
+    assert!(sessions.iter().all(|s| s.starts_with("ses_")), "sessions: {sessions:?}");
+}

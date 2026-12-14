@@ -14,7 +14,7 @@ tree (`dsh-verify` enforces this).
 
 ```sh
 cargo build --workspace
-cargo test --workspace            # 55 tests
+cargo test --workspace            # 58 tests
 cargo run --locked -p dsh-cli --bin dsh-verify
 ```
 
@@ -23,16 +23,16 @@ cargo run --locked -p dsh-cli --bin dsh-verify
 (`PATH=/usr/bin:/bin`, no Node/Python), checks `ldd` gives no JS/Python runtime
 linkage, and scans the repository for non-Rust source files.
 
-Latest result: **55 passed, 0 failed**; `OK: Rust harness verified`.
+Latest result: **58 passed, 0 failed**; `OK: Rust harness verified`.
 
 ## Crate map
 
 | Crate | Responsibility |
 |---|---|
 | `dsh-core` | Messages/content blocks, streaming chunks/usage, session events/header, tool schema/context, `SessionBridge`, `SubagentControl`, `ToolInvoker`, errors, cancellation, event bus |
-| `dsh-config` | `$DSH_HOME`, profiles/bundles, `cordis.patch.yml` + `--patch` YAML subsets with `!!js` evaluation, settings, `.env`/credentials, plugin manifest commands |
+| `dsh-config` | `$DSH_HOME`, profiles/bundles, `cordis.patch.yml` + `--patch` YAML subsets with `!!js` evaluation, settings, `.env`/credentials, OpenCode Go/OpenCode credential discovery (read-only SQLite `opencode.db` / legacy `auth.json`), plugin manifest commands |
 | `dsh-session` | v4 JSONL persistence (`session.v4.jsonl`), upstream path encoding, store/list/open/fork/export, model-history and surface projection, recorded snapshot reader |
-| `dsh-llm` | DeepSeek Messages API adapter (`/v1/messages` SSE, thinking, tool calls, error classes), OpenAI-compatible adapter, SSE framing, route registry, model catalog, account auth route |
+| `dsh-llm` | DeepSeek Messages API adapter (`/v1/messages` SSE, thinking, tool calls, error classes), OpenAI-compatible adapter, built-in `opencode-go`/`opencode` routes (model prefixing + `x-opencode-session`), SSE framing, route registry, model catalog, account auth route |
 | `dsh-js` | Embedded Boa JavaScript engine (pure Rust) with harness hooks: `agent`, `pipeline`, `parallel`, `phase`, `log`, `args`, `tools.<name>()`, `inspect` |
 | `dsh-tools` | Tool registry/pipeline and all built-in tools (details below); runtime services for jobs, questions, approvals, skills, MCP, terminals, schedules, browser, computer-use, SSH, IM, marketplace |
 | `dsh-mcp` | stdio MCP client: initialize, tools/list, tools/call adapters (`mcp__server__tool`), resources list/templates/read, stderr capture |
@@ -73,11 +73,12 @@ read_file/read_image`.
 
 - **Sessions**: parses all 338 recorded `snapshots/**/session.v4.jsonl` files and
   derives model histories (`snapshot_compat_tests::parses_all_recorded_v4_snapshot_logs`).
-- **CLI/headless** (16 e2e tests in `crates/dsh-cli/tests/cli_e2e.rs`): JSON
+- **CLI/headless** (17 e2e tests in `crates/dsh-cli/tests/cli_e2e.rs`): JSON
   projection, stdin tasks, tool write roundtrip, resume, retry on empty
   response, structured errors, goals, subagents, MCP tools/resources, LSP, SSH
   hosts, plugin market, browser/computer-use (Xvfb), account OAuth + LLM route,
-  config patch/dump/plugin commands, skills, missing credentials.
+  OpenCode Go provider credential DB + OpenAI wire/tool-call roundtrip, config
+  patch/dump/plugin commands, skills, missing credentials.
 - **SDK** (8 tests): initialize/prompt/events, commands (`/permission`, `/plan`,
   `/compact`), `/goal` rounds, user-question bridge, resume across processes,
   working directory, invalid inputs, Rust client binary.
@@ -104,3 +105,9 @@ read_file/read_image`.
   `tool_result`, `final`) and SDK JSON-RPC field names/notifications.
 - Server-rendered Web UI: HTML forms post to `/ui/*` and redirect; JSON API
   remains under `/api/*`; no JavaScript is served or required.
+- OpenCode Go/OpenCode provider: built-in OpenAI-compatible routes read the
+  active credential from OpenCode's read-only local SQLite store (or legacy
+  `auth.json`, `OPENCODE_API_KEY`, or a profile `.env`), prefix model ids
+  (`opencode-go/<model>`), and send `x-opencode-session`. Verified by CLI e2e
+  (credential DB + OpenAI SSE tool-call roundtrip) and a live headless run
+  against `opencode.ai` without any DeepSeek credential.

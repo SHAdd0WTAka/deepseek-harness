@@ -35,12 +35,14 @@ pub enum Scenario {
     ComputerUse,
     Ssh,
     Market,
+    OpenAiToolWrite,
 }
 
 pub struct MockState {
     pub scenario: Scenario,
     pub requests: Mutex<Vec<Value>>,
     pub auth_headers: Mutex<Vec<String>>,
+    pub opencode_sessions: Mutex<Vec<String>>,
     pub counter: AtomicUsize,
 }
 
@@ -61,10 +63,12 @@ pub async fn spawn_mock(scenario: Scenario) -> MockServer {
         scenario,
         requests: Mutex::new(Vec::new()),
         auth_headers: Mutex::new(Vec::new()),
+        opencode_sessions: Mutex::new(Vec::new()),
         counter: AtomicUsize::new(0),
     });
     let app = Router::new()
         .route("/v1/messages", post(mock_messages))
+        .route("/v1/chat/completions", post(mock_openai_chat))
         .with_state(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -111,6 +115,99 @@ async fn mock_messages(
         .header(header::CONTENT_TYPE, "text/event-stream")
         .body(Body::from(sse))
         .unwrap()
+}
+
+async fn mock_openai_chat(
+    State(state): State<Arc<MockState>>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    state.requests.lock().unwrap().push(body.clone());
+    if let Some(key) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+        state.auth_headers.lock().unwrap().push(key.to_string());
+    }
+    if let Some(session) = headers.get("x-opencode-session").and_then(|v| v.to_str().ok()) {
+        state
+            .opencode_sessions
+            .lock()
+            .unwrap()
+            .push(session.to_string());
+    }
+    let response_text = match &state.scenario {
+        Scenario::OpenAiToolWrite => {
+            let has_tool_result = body
+                .get("messages")
+                .and_then(Value::as_array)
+                .map(|msgs| msgs.iter().any(|m| m.get("role").and_then(Value::as_str) == Some("tool")))
+                .unwrap_or(false);
+            if has_tool_result {
+                openai_sse_text("OPENAI TOOL DONE")
+            } else {
+                let args = json!({"file_path": "openai.txt", "content": "from openai\n"}).to_string();
+                openai_sse_tool_call("call_openai_write", "write", &args)
+            }
+        }
+        Scenario::Text(reply) => openai_sse_text(reply),
+        _ => openai_sse_text("unexpected openai scenario"),
+    };
+    Response::builder()
+        .status(200)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .body(Body::from(response_text))
+        .unwrap()
+}
+
+fn openai_frame(data: Value) -> String {
+    format!("data: {data}\n\n")
+}
+
+fn openai_sse_text(text: &str) -> String {
+    let mut s = String::new();
+    s.push_str(&openai_frame(json!({
+        "id": "chatcmpl-mock", "object": "chat.completion.chunk", "model": "qwen3.8-max",
+        "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning_content": "opencode reasoning"}}]
+    })));
+    s.push_str(&openai_frame(json!({
+        "id": "chatcmpl-mock", "object": "chat.completion.chunk", "model": "qwen3.8-max",
+        "choices": [{"index": 0, "delta": {"content": text}}]
+    })));
+    s.push_str(&openai_frame(json!({
+        "id": "chatcmpl-mock", "object": "chat.completion.chunk", "model": "qwen3.8-max",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14}
+    })));
+    s.push_str("data: [DONE]\n\n");
+    s
+}
+
+fn openai_sse_tool_call(id: &str, name: &str, args: &str) -> String {
+    let mut s = String::new();
+    let mid = args.len() / 2;
+    let mut split = mid;
+    while split > 0 && !args.is_char_boundary(split) {
+        split -= 1;
+    }
+    let (first, second) = args.split_at(split);
+    s.push_str(&openai_frame(json!({
+        "id": "chatcmpl-mock", "object": "chat.completion.chunk", "model": "qwen3.8-max",
+        "choices": [{"index": 0, "delta": {
+            "role": "assistant",
+            "tool_calls": [{"index": 0, "id": id, "type": "function", "function": {"name": name, "arguments": first}}]
+        }}]
+    })));
+    s.push_str(&openai_frame(json!({
+        "id": "chatcmpl-mock", "object": "chat.completion.chunk", "model": "qwen3.8-max",
+        "choices": [{"index": 0, "delta": {
+            "tool_calls": [{"index": 0, "function": {"arguments": second}}]
+        }}]
+    })));
+    s.push_str(&openai_frame(json!({
+        "id": "chatcmpl-mock", "object": "chat.completion.chunk", "model": "qwen3.8-max",
+        "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+        "usage": {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
+    })));
+    s.push_str("data: [DONE]\n\n");
+    s
 }
 
 fn frame(event: &str, data: Value) -> String {
@@ -551,7 +648,9 @@ fn build_sse(scenario: &Scenario, body: &Value, idx: usize) -> String {
                 &json!({"action": "search", "query": "demo"}).to_string(),
             )
         }
-        Scenario::AuthError | Scenario::HttpServerError => sse_text(model, "unreachable"),
+        Scenario::AuthError | Scenario::HttpServerError | Scenario::OpenAiToolWrite => {
+            sse_text(model, "unreachable")
+        }
     }
 }
 
